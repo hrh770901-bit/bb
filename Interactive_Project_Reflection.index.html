@@ -1,0 +1,989 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>나의 조각 찾기: 마음 봄 프로젝트 성찰</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <!-- Firebase CDN Imports -->
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, collection, addDoc, query, getDocs, setLogLevel, serverTimestamp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+        
+        // --- Global Firebase Variables (for use in script block) ---
+        window.firebaseConfig = JSON.parse(typeof __firebase_config !== 'undefined' ? __firebase_config : '{}');
+        window.appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+        window.initialAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+        
+        if (Object.keys(window.firebaseConfig).length > 0) {
+            setLogLevel('Debug');
+            const app = initializeApp(window.firebaseConfig);
+            window.db = getFirestore(app);
+            window.auth = getAuth(app);
+            
+            // Authentication Setup
+            onAuthStateChanged(window.auth, (user) => {
+                if (user) {
+                    window.userId = user.uid;
+                    console.log("Firebase Auth State Changed. User ID:", window.userId);
+                } else {
+                    console.log("Firebase Auth State Changed. No user signed in. Attempting anonymous sign-in.");
+                    signInAnonymously(window.auth).then(userCredential => {
+                        window.userId = userCredential.user.uid;
+                        console.log("Signed in anonymously. User ID:", window.userId);
+                    }).catch(error => {
+                        console.error("Anonymous sign-in failed:", error);
+                    });
+                }
+            });
+
+            if (window.initialAuthToken) {
+                signInWithCustomToken(window.auth, window.initialAuthToken).then(userCredential => {
+                    window.userId = userCredential.user.uid;
+                    console.log("Signed in with custom token. User ID:", window.userId);
+                }).catch(error => {
+                    console.error("Custom token sign-in failed:", error);
+                });
+            }
+        } else {
+            console.error("Firebase configuration is missing. Data storage will not work.");
+        }
+
+        // Export necessary functions/modules for global use in the main script block
+        window.firebaseExports = {
+            getFirestore, collection, addDoc, query, getDocs, serverTimestamp,
+            getAuth, signInAnonymously, signInWithCustomToken
+        };
+    </script>
+    <!-- End Firebase CDN Imports -->
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@300;400;500;700&display=swap');
+
+        body {
+            font-family: 'Noto Sans KR', sans-serif;
+            background-color: #FDFBF7; /* Warm neutral background */
+            color: #4A4A4A;
+        }
+
+        .chart-container {
+            position: relative;
+            width: 100%;
+            max-width: 600px;
+            margin-left: auto;
+            margin-right: auto;
+            height: 300px;
+            max-height: 400px;
+        }
+
+        @media (min-width: 768px) {
+            .chart-container {
+                height: 350px;
+            }
+        }
+
+        /* Custom Scrollbar for clean look */
+        ::-webkit-scrollbar {
+            width: 8px;
+        }
+        ::-webkit-scrollbar-track {
+            background: #f1f1f1; 
+        }
+        ::-webkit-scrollbar-thumb {
+            background: #D1D5DB; 
+            border-radius: 4px;
+        }
+        ::-webkit-scrollbar-thumb:hover {
+            background: #9CA3AF; 
+        }
+
+        .piece-card {
+            transition: all 0.3s ease;
+        }
+        .piece-card:hover {
+            transform: translateY(-5px);
+            box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.1);
+        }
+
+        .hidden-content {
+            display: none;
+            opacity: 0;
+            transition: opacity 0.5s ease-in-out;
+        }
+        .visible-content {
+            display: block;
+            opacity: 1;
+        }
+        
+        .fade-in {
+            animation: fadeIn 0.8s ease-out forwards;
+        }
+
+        @keyframes fadeIn {
+            from { opacity: 0; transform: translateY(20px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+
+        /* Mosaic Grid Animation */
+        .mosaic-piece {
+            transition: all 0.5s ease;
+            position: relative;
+        }
+        .mosaic-piece:hover {
+            transform: scale(1.05);
+            z-index: 10;
+        }
+
+        /* Custom style for the input area to match the aesthetic */
+        textarea.reflection-input {
+            width: 100%;
+            padding: 12px;
+            border-radius: 8px;
+            border: 1px solid #E5E7EB;
+            resize: vertical;
+            font-size: 0.9rem;
+            min-height: 80px;
+            transition: border-color 0.3s;
+        }
+        textarea.reflection-input:focus {
+            outline: none;
+            border-color: #F28C8C;
+            box-shadow: 0 0 0 3px rgba(242, 140, 140, 0.2);
+        }
+        input.detail-input {
+            width: 100%;
+            padding: 8px;
+            border-radius: 6px;
+            border: 1px solid #D1D5DB;
+            font-size: 0.9rem;
+        }
+
+        /* --- Shape CSS Definitions for Piece Simulation --- */
+        .piece-base {
+            transition: all 0.5s ease;
+            width: 180px; /* Base size for all shapes */
+            height: 180px; /* Base size for all shapes */
+            background-color: var(--piece-color, #E74C3C);
+            clip-path: none; /* Reset clip-path for dynamic update */
+            border-radius: 0; /* Reset border-radius for dynamic update */
+            border-width: 0; /* Reset border for dynamic update */
+            transform: none; /* Reset transform for dynamic update */
+            
+            /* Ensure icon visibility wrapper */
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            position: relative;
+        }
+        .shape-square {
+            border-radius: 8px;
+        }
+        .shape-circle {
+            border-radius: 50%;
+        }
+        .shape-triangle {
+            width: 0;
+            height: 0;
+            background-color: transparent !important; /* Important to override piece-base background */
+            border-style: solid;
+            border-width: 0 90px 150px 90px; /* Adjust size */
+            border-color: transparent transparent var(--piece-color) transparent;
+            transform: translateY(-20px);
+            clip-path: none; /* Ensure no clip-path interferes */
+        }
+        
+        .piece-icon {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            z-index: 1; /* Ensure icon is above the shape */
+        }
+        .shape-triangle .piece-icon {
+            /* Adjust icon position for the triangle shape */
+            top: 65%;
+        }
+
+        /* Animation for bouncing effect */
+        .bounce {
+            animation: bounce 0.6s ease-out;
+        }
+
+        @keyframes bounce {
+            0%, 100% { transform: translateY(0); }
+            50% { transform: translateY(-10px); }
+        }
+        
+        /* PRINT STYLES */
+        @media print {
+            body > :not(.print-container) {
+                display: none !important;
+            }
+            .print-container {
+                display: block !important;
+                position: absolute;
+                top: 0;
+                left: 0;
+                width: 100%;
+                background: white;
+                color: black;
+                padding: 0;
+                margin: 0;
+            }
+            .print-report-card {
+                page-break-after: always;
+                border: 1px solid #ccc;
+                margin-bottom: 20px;
+                padding: 20px;
+            }
+            .print-header {
+                font-size: 1.5rem;
+                font-weight: bold;
+                margin-bottom: 10px;
+                border-bottom: 2px solid #333;
+                padding-bottom: 5px;
+            }
+            textarea, input {
+                border: none !important;
+                resize: none !important;
+                padding: 0 !important;
+                margin: 0 !important;
+                background: transparent !important;
+                box-shadow: none !important;
+            }
+        }
+    </style>
+    <!-- Chosen Palette: Warm Neutrals (Background: #FDFBF7, Text: #4A4A4A, Accents: Soft Coral #F28C8C, Sage Green #84A98C, Muted Gold #E9C46A) --><!-- Application Structure Plan: 
+         1. Header: Emotional connection, project overview.
+         2. Phase 1 (Self-Discovery): Interactive "Piece Builder" updated shapes (Circle, Triangle, Square), 8 requested colors, and 10 emotions. Student info input (Grade, Class, Name) and input for core reflection question 1.
+         3. Phase 2 (Community): A functional "Class Mosaic" interaction with numbered pieces (reduced to 20). Pieces, when clicked, open a modal-like detail display with input fields for Name and Positive Word, using localStorage for persistence. Includes text areas for core reflection questions 2 and 3 (Community).
+         4. Phase 3 (Future Growth): Presents the final growth question (Q4: Future Outcry) with examples and a dedicated input field, plus an input for the final Growth Plan. Added a final "Submit" button linked to Firebase (Firestore) for data persistence.
+         5. Teacher Print Section (NEW): Added a button and logic to fetch all data from Firestore and generate a printable report for the teacher, with updated question numbers.
+         Rationale: This structure supports data persistence (Firestore) and teacher-specific functionality (Print Report) while maintaining the original student-facing flow, with updated question counts (Q1 to Q4). --><!-- Visualization & Content Choices:
+         - Phase 1: Interactive CSS Shapes (HTML/Tailwind) and icons/colors (CSS/JS) to represent "Pezzettino" pieces. Goal: Inform/Engage. Justification: Updated shape options for simpler, more geometric expression.
+         - Phase 2: Chart.js Radar Chart. Goal: Inform/Compare. Justification: Shows multi-dimensional growth (Empathy, Belonging, Self-esteem) from the "Positive Comment" activity.
+         - Phase 2: Functional Mosaic Grid (HTML Grid/JS). Goal: Organize/Interact/Personalize. Interaction: Click to reveal detail and input fields (Name, Word). Storage: localStorage (for student piece info only). Justification: Addresses user request for personalization and persistence.
+         - General: Text Areas for student input for core questions Q1, Q2, Q3, and Q4. Added Firestore logic for submission. --><!-- CONFIRMATION: NO SVG graphics used. NO Mermaid JS used. --></head>
+<body class="antialiased">
+
+    <!-- Navigation --><nav class="sticky top-0 z-50 bg-[#FDFBF7]/90 backdrop-blur-md border-b border-gray-200 shadow-sm">
+        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+            <div class="flex justify-between h-16 items-center">
+                <div class="flex items-center">
+                    <span class="text-2xl mr-2">🧩</span>
+                    <h1 class="text-xl font-bold text-gray-800 tracking-tight">나의 조각 찾기 <span class="text-sm font-normal text-gray-500 hidden sm:inline">| 마음 봄 프로젝트</span></h1>
+                </div>
+                <div class="flex space-x-4 text-sm font-medium">
+                    <button onclick="scrollToSection('intro')" class="hover:text-[#F28C8C] transition-colors">소개</button>
+                    <button onclick="scrollToSection('phase1')" class="hover:text-[#F28C8C] transition-colors">나의 발견</button>
+                    <button onclick="scrollToSection('phase2')" class="hover:text-[#F28C8C] transition-colors">우리와 긍정</button>
+                    <button onclick="scrollToSection('phase3')" class="hover:text-[#F28C8C] transition-colors">미래와 성장</button>
+                </div>
+            </div>
+        </div>
+    </nav>
+
+    <!-- Hero / Intro Section --><section id="intro" class="max-w-4xl mx-auto px-4 py-12 sm:py-20 text-center fade-in">
+        <div class="inline-block p-2 px-4 rounded-full bg-[#E9C46A]/20 text-[#96782E] text-sm font-semibold mb-4">
+            초등학교 보건 수업 프로젝트
+        </div>
+        <h2 class="4xl sm:text-5xl font-extrabold text-gray-900 mb-6 leading-tight">
+            작은 조각이 모여<br><span class="text-[#F28C8C]">하나의 우리</span>가 되다
+        </h2>
+        <p class="text-lg text-gray-600 mb-8 max-w-2xl mx-auto leading-relaxed">
+            그림책 <strong>'작은 조각 페체티노'</strong>를 읽고 나를 표현하는 조각을 찾았습니다.
+            애니메이티드 드로잉으로 생명을 불어넣고, 친구들과 긍정의 말을 나누며
+            우리는 서로 연결되었습니다. 이 프로젝트가 남긴 교육적 의미와 성찰의 기록을 확인해보세요.
+        </p>
+        <div class="flex justify-center gap-4">
+            <div class="bg-white p-4 rounded-xl shadow-sm border border-gray-100 w-32">
+                <div class="text-2xl mb-1">🎨</div>
+                <div class="text-xs text-gray-500">자아 표현</div>
+                <div class="font-bold text-gray-800">드로잉</div>
+            </div>
+            <div class="bg-white p-4 rounded-xl shadow-sm border border-gray-100 w-32">
+                <div class="text-2xl mb-1">💬</div>
+                <div class="text-xs text-gray-500">소통</div>
+                <div class="font-bold text-gray-800">긍정 댓글</div>
+            </div>
+            <div class="bg-white p-4 rounded-xl shadow-sm border border-gray-100 w-32">
+                <div class="text-2xl mb-1">🌱</div>
+                <div class="text-xs text-gray-500">성장</div>
+                <div class="font-bold text-gray-800">자아존중</div>
+            </div>
+        </div>
+    </section>
+
+    <!-- Phase 1: Self Discovery --><section id="phase1" class="bg-white py-16 border-t border-gray-100">
+        <div class="max-w-6xl mx-auto px-4 sm:px-6">
+            <div class="grid grid-cols-1 lg:grid-cols-2 gap-12 items-center">
+                <!-- Content --><div class="order-2 lg:order-1">
+                    <div class="flex items-center gap-2 mb-4">
+                        <span class="bg-[#F28C8C] text-white w-8 h-8 rounded-full flex items-center justify-center font-bold">1</span>
+                        <h3 class="text-2xl font-bold text-gray-900">나를 발견하는 소중한 조각</h3>
+                    </div>
+                    <p class="text-gray-600 mb-6">
+                        학생들은 자신을 하나의 '조각'이라고 생각하고 색, 모양, 질감으로 자신을 표현했습니다.
+                        단순히 그림을 그리는 것을 넘어, 움직임을 부여하며(애니메이티드 드로잉) 
+                        자신의 내면을 객관적으로 바라보았습니다.
+                    </p>
+                    
+                    <!-- 학생 정보 입력 필드 --><div class="bg-[#FDFBF7] p-6 rounded-2xl border border-gray-200 shadow-sm mb-6">
+                        <h4 class="font-bold text-gray-800 mb-3 border-b pb-2">✏️ 학생 정보 입력</h4>
+                        <div class="grid grid-cols-3 gap-3">
+                            <div>
+                                <label for="input-grade" class="block text-xs font-medium text-gray-500 mb-1">학년</label>
+                                <input id="input-grade" type="number" class="detail-input" placeholder="학년">
+                            </div>
+                            <div>
+                                <label for="input-class" class="block text-xs font-medium text-gray-500 mb-1">반</label>
+                                <input id="input-class" type="number" class="detail-input" placeholder="반">
+                            </div>
+                            <div>
+                                <label for="input-name" class="block text-xs font-medium text-gray-500 mb-1">이름</label>
+                                <input id="input-name" type="text" class="detail-input" placeholder="이름">
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Interactive Reflection Card - Q1 --><div class="bg-[#FDFBF7] p-6 rounded-2xl border border-[#F28C8C]/20 shadow-sm">
+                        <h4 class="font-bold text-gray-800 mb-3 border-b pb-2">🤔 핵심 질문 1: 자기 이해 (학생 답변 시뮬레이션)</h4>
+                        <p class="text-sm text-gray-600 italic mb-4">
+                            "나를 표현하는 '작은 조각'을 선택하고 움직임을 부여하는 과정에서, 나는 몰랐던 나의 어떤 모습(장점, 생각, 느낌)을 새롭게 발견하게 되었나요?"
+                        </p>
+                        
+                        <textarea id="reflection-q1" class="reflection-input" placeholder="학생들이 이 질문에 대해 작성한 내용이 이 공간에 모이게 됩니다. (시뮬레이션 입력창)"></textarea>
+                    </div>
+                </div>
+
+                <!-- Visualization: Interactive Piece Builder --><div class="order-1 lg:order-2 flex flex-col items-center justify-center bg-gray-50 p-8 rounded-3xl">
+                    <h4 class="text-sm font-semibold text-gray-500 mb-4 uppercase tracking-wider">나의 조각 시뮬레이션</h4>
+                    <div id="piece-canvas" class="piece-base shape-circle shadow-lg mb-6 transition-all duration-500 flex items-center justify-center text-4xl text-white relative">
+                        <span class="piece-icon">😀</span>
+                    </div>
+                    
+                    <!-- Shape Selection --><div class="w-full max-w-sm mb-4">
+                        <span class="text-xs text-gray-400 block mb-2 font-medium">모양 (Shape)</span>
+                        <div class="grid grid-cols-4 gap-2 mb-2">
+                            <button onclick="updatePiece('shape', 'shape-circle')" class="w-full py-2 rounded-lg bg-gray-200 hover:bg-gray-300 text-sm">🔵 동그라미</button>
+                            <button onclick="updatePiece('shape', 'shape-triangle')" class="w-full py-2 rounded-lg bg-gray-200 hover:bg-gray-300 text-sm">▲ 세모</button>
+                            <button onclick="updatePiece('shape', 'shape-square')" class="w-full py-2 rounded-lg bg-gray-200 hover:bg-gray-300 text-sm">◼ 네모</button>
+                            <!-- Empty slot due to removal of Heart and Star -->
+                            <div class="w-full py-2"></div> 
+                        </div>
+                    </div>
+
+                    <!-- Color Selection (8 colors: Red, Orange, Yellow, Green, Blue, Indigo, Violet, Black) --><div class="w-full max-w-sm mb-4">
+                        <span class="text-xs text-gray-400 block mb-2 font-medium">색깔 (Color)</span>
+                        <div class="grid grid-cols-8 gap-1">
+                            <button onclick="updatePiece('color', '#E74C3C')" class="w-full h-8 rounded-full bg-[#E74C3C] hover:scale-110 transition"></button>
+                            <button onclick="updatePiece('color', '#E67E22')" class="w-full h-8 rounded-full bg-[#E67E22] hover:scale-110 transition"></button>
+                            <button onclick="updatePiece('color', '#F1C40F')" class="w-full h-8 rounded-full bg-[#F1C40F] hover:scale-110 transition"></button>
+                            <button onclick="updatePiece('color', '#27AE60')" class="w-full h-8 rounded-full bg-[#27AE60] hover:scale-110 transition"></button>
+                            <button onclick="updatePiece('color', '#3498DB')" class="w-full h-8 rounded-full bg-[#3498DB] hover:scale-110 transition"></button>
+                            <button onclick="updatePiece('color', '#5D5C8F')" class="w-full h-8 rounded-full bg-[#5D5C8F] hover:scale-110 transition"></button>
+                            <button onclick="updatePiece('color', '#9B59B6')" class="w-full h-8 rounded-full bg-[#9B59B6] hover:scale-110 transition"></button>
+                            <button onclick="updatePiece('color', '#333333')" class="w-full h-8 rounded-full bg-[#333333] hover:scale-110 transition"></button>
+                        </div>
+                    </div>
+                    
+                    <!-- Emotion Selection --><div class="w-full max-w-sm">
+                        <span class="text-xs text-gray-400 block mb-2 font-medium">감정/느낌 (Emotion)</span>
+                        <div class="grid grid-cols-5 gap-2">
+                            <button onclick="updatePiece('icon', '😀')" class="w-full py-1 rounded-lg bg-white border hover:bg-gray-50 text-xl">😀</button>
+                            <button onclick="updatePiece('icon', '😂')" class="w-full py-1 rounded-lg bg-white border hover:bg-gray-50 text-xl">😂</button>
+                            <button onclick="updatePiece('icon', '😊')" class="w-full py-1 rounded-lg bg-white border hover:bg-gray-50 text-xl">😊</button>
+                            <button onclick="updatePiece('icon', '🤩')" class="w-full py-1 rounded-lg bg-white border hover:bg-gray-50 text-xl">🤩</button>
+                            <button onclick="updatePiece('icon', '💪')" class="w-full py-1 rounded-lg bg-white border hover:bg-gray-50 text-xl">💪</button>
+                            <button onclick="updatePiece('icon', '🤔')" class="w-full py-1 rounded-lg bg-white border hover:bg-gray-50 text-xl">🤔</button>
+                            <button onclick="updatePiece('icon', '😭')" class="w-full py-1 rounded-lg bg-white border hover:bg-gray-50 text-xl">😭</button>
+                            <button onclick="updatePiece('icon', '😠')" class="w-full py-1 rounded-lg bg-white border hover:bg-gray-50 text-xl">😠</button>
+                            <button onclick="updatePiece('icon', '😴')" class="w-full py-1 rounded-lg bg-white border hover:bg-gray-50 text-xl">😴</button>
+                            <button onclick="updatePiece('icon', '😇')" class="w-full py-1 rounded-lg bg-white border hover:bg-gray-50 text-xl">😇</button>
+                        </div>
+                    </div>
+
+                    <p class="text-xs text-gray-400 mt-4 text-center">
+                        *선택한 모양, 색깔, 느낌을 조합하여 '나'를 표현해 보세요.
+                    </p>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <!-- Phase 2: Community & Positive Power --><section id="phase2" class="py-16 bg-[#FDFBF7]">
+        <div class="max-w-6xl mx-auto px-4 sm:px-6">
+            <div class="text-center mb-12">
+                <div class="inline-block bg-[#84A98C] text-white px-3 py-1 rounded-full text-xs font-bold mb-2">Phase 2</div>
+                <h3 class="text-3xl font-bold text-gray-900">우리 함께 만드는 긍정의 힘</h3>
+                <p class="text-gray-600 mt-4 max-w-2xl mx-auto">
+                    패들렛에 조각을 공유하고 서로에게 긍정 댓글을 달아주었습니다.
+                    '나'의 조각이 모여 '우리 반'의 조각이 되는 경험을 통해 공동체 의식을 함양했습니다.
+                </p>
+            </div>
+
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-8 mb-12">
+                <!-- Chart Container --><div class="bg-white p-6 rounded-2xl shadow-sm border border-gray-100">
+                    <h4 class="font-bold text-gray-800 mb-4 text-center">긍정 댓글 활동의 효과 (예상 지표)</h4>
+                    <div class="chart-container">
+                        <canvas id="communityChart"></canvas>
+                    </div>
+                    <p class="text-xs text-gray-400 text-center mt-4">
+                        *활동 전후 학생들의 정서적 변화를 나타내는 교육적 목표 지표입니다.
+                    </p>
+                </div>
+
+                <!-- Reflection Content - Q2 & Q3 (New Q4) --><div class="flex flex-col justify-center space-y-6">
+                     <!-- Question 2 (Was Q2) --><div class="bg-white p-6 rounded-2xl border-l-4 border-[#84A98C] shadow-sm">
+                        <h4 class="font-bold text-gray-800 mb-2">💬 핵심 질문 2: 관계 (학생 답변 시뮬레이션)</h4>
+                        <p class="text-sm text-gray-600 mb-3 italic">
+                            "친구들의 조각 캐릭터에 긍정적인 댓글을 달아주었을 때, 나에게는 어떤 기분이 들었나요?"
+                        </p>
+                        <textarea id="reflection-q2" class="reflection-input" placeholder="긍정의 댓글을 달았을 때 느낀 감정에 대한 답변을 입력해보세요."></textarea>
+                    </div>
+
+                    <!-- Question 3 (Was Q4) --><div class="bg-white p-6 rounded-2xl border-l-4 border-[#E9C46A] shadow-sm">
+                        <h4 class="font-bold text-gray-800 mb-2">🧩 핵심 질문 3: 공동체 (학생 답변 시뮬레이션)</h4>
+                        <p class="text-sm text-gray-600 mb-3 italic">
+                            "모두 다른 조각들이 모여 우리 반을 완성했어요. 그 안에서 나의 조각은 어떤 역할을 할 수 있을까요?"
+                        </p>
+                        <textarea id="reflection-q3" class="reflection-input" placeholder="우리 반 조각 속 나의 역할에 대한 답변을 입력해보세요."></textarea>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Interactive Mosaic --><div class="bg-white p-8 rounded-3xl shadow-inner text-center relative">
+                <h4 class="text-lg font-bold text-gray-800 mb-6">우리 반 조각 모아보기 (총 20개 조각)</h4>
+                <p class="text-sm text-gray-500 mb-4">내 번호의 조각을 클릭하고, 나의 이름과 듣고 싶은 긍정의 말을 입력해보세요!</p>
+                
+                <!-- Detail Display Area --><div id="mosaic-detail-display" class="min-h-[160px] max-w-lg mx-auto bg-[#FDFBF7] p-6 rounded-xl shadow-lg border border-gray-200 mb-6 text-left opacity-0 transition-opacity duration-500">
+                    <!-- Dynamic content will be loaded here --></div>
+
+                <div class="grid grid-cols-4 sm:grid-cols-5 md:grid-cols-5 gap-2 max-w-3xl mx-auto" id="mosaic-grid">
+                    <!-- Mosaic items will be generated by JS with numbers and click handlers --></div>
+            </div>
+        </div>
+    </section>
+
+    <!-- Phase 3: Future & Growth --><section id="phase3" class="py-16 bg-white border-t border-gray-100">
+        <div class="max-w-4xl mx-auto px-4 sm:px-6">
+            <div class="flex items-center gap-2 mb-8">
+                <span class="bg-[#E9C46A] text-white w-8 h-8 rounded-full flex items-center justify-center font-bold">3</span>
+                <h3 class="text-2xl font-bold text-gray-900">조각의 확장과 멋진 미래</h3>
+            </div>
+            
+            <div class="bg-[#FDFBF7] rounded-3xl p-8 md:p-12 relative overflow-hidden">
+                <!-- Background decoration --><div class="absolute top-0 right-0 -mt-10 -mr-10 w-40 h-40 bg-[#E9C46A]/10 rounded-full blur-3xl"></div>
+
+                <h4 class="xl font-bold text-gray-800 mb-6">세상으로 나아가는 한마디</h4>
+                
+                <!-- Question 4 (Was Q3) Input Area --><div class="mb-8 bg-white p-6 rounded-xl shadow-sm border border-gray-100">
+                    <h5 class="font-bold text-gray-800 mb-2">📢 핵심 질문 4: 나의 외침 (학생 답변 시뮬레이션)</h5>
+                    <p class="text-sm text-gray-600 mb-4 italic">
+                        "만약 나의 조각이 '하고 싶은 한마디'를 온 세상에 외칠 수 있다면, 그 말은 세상에 어떤 변화(긍정적인 영향)를 가져올까요?"
+                    </p>
+                    
+                    <!-- Examples as hints --><div class="text-xs text-gray-500 mb-2 border-t pt-2 mt-3">
+                        <span class="font-semibold text-[#F28C8C] mr-2">💡 예시:</span> 
+                        '괜찮아, 넌 멋져!' → 힘든 사람들에게 용기를 줄 거예요. / 
+                        '함께하면 할 수 있어' → 외로운 사람들이 친구를 사귀게 될 거예요.
+                    </div>
+
+                    <textarea id="reflection-q4" class="reflection-input" placeholder="나의 한마디와 그것이 가져올 세상의 변화를 작성해보세요."></textarea>
+                </div>
+
+                <!-- Growth Plan Input Simulation --><div class="bg-white p-6 rounded-xl shadow-sm">
+                    <h5 class="font-bold text-gray-800 mb-3 border-b pb-2">🌱 나의 성장 다짐</h5>
+                    <p class="text-sm text-gray-600 mb-4">이 프로젝트를 통해 얻은 가장 소중한 깨달음은 무엇인가요? (성장 계획)</p>
+                    
+                    <textarea id="reflection-q_plan" class="reflection-input" placeholder="가장 소중한 깨달음과 앞으로의 성장 계획을 작성해보세요."></textarea>
+                </div>
+                
+                <!-- Submit Button --><div class="mt-8 text-center">
+                    <button onclick="submitReflection()" class="bg-[#F28C8C] text-white py-3 px-8 rounded-xl font-bold text-lg hover:bg-[#D47979] transition duration-300 shadow-lg">
+                        ✅ 내 성찰 활동지 제출하기 (교사 저장)
+                    </button>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <!-- Teacher Print Section --><section class="max-w-4xl mx-auto px-4 py-8 text-center border-t-2 border-[#84A98C]">
+        <h3 class="text-xl font-bold text-gray-700 mb-4">👩‍🏫 교사 전용 기능: 보고서 출력</h3>
+        <p class="text-sm text-gray-500 mb-4">Firebase에 저장된 모든 학생들의 성찰 활동지 데이터를 불러와 인쇄용 보고서로 출력합니다.</p>
+        <button onclick="generatePrintReport()" class="bg-[#3498DB] text-white py-2 px-6 rounded-xl font-semibold hover:bg-[#2980B9] transition duration-300 shadow-md">
+            🖨️ 학생 성찰 보고서 출력
+        </button>
+    </section>
+
+    <!-- Footer --><footer class="bg-gray-50 border-t border-gray-200 py-12 mt-12">
+        <div class="max-w-7xl mx-auto px-4 text-center">
+            <h2 class="2xl font-bold text-gray-800 mb-4">너희들은 어떤 조각이니?</h2>
+            <p class="text-gray-500 max-w-2xl mx-auto mb-8">
+                <strong>보건선생님</strong>은 너희들을 만나며 가장 행복했단다.<br>
+                너희들 스스로의 가치를 발견하고 친구들과 따뜻하게 연결될 때마다 선생님은 정말 기쁘단다.<br>
+                이 프로젝트가 너희 마음속의 긍정 조각을 찾는 소중한 경험이 되었기를 응원해!
+            </p>
+            <div class="text-sm text-gray-400">
+                &copy; 2024 보건 수업 '나의 조각 찾기' 프로젝트 결과 보고
+            </div>
+        </div>
+    </footer>
+    
+    <!-- Hidden container for print layout -->
+    <div id="print-container" class="print-container hidden"></div>
+
+    <script>
+        // --- Configuration ---
+        const TOTAL_MOSAIC_PIECES = 20; // Changed from 32 to 20
+
+        // --- Dependency Check and Global Variables ---
+        const firebaseExports = window.firebaseExports;
+        const db = window.db;
+        const appId = window.appId;
+        const userId = window.userId;
+
+        // --- Navigation Scroll Logic ---
+        function scrollToSection(id) {
+            const element = document.getElementById(id);
+            if (element) {
+                element.scrollIntoView({ behavior: 'smooth' });
+            }
+        }
+
+        // --- Phase 1: Interactive Piece Builder Logic ---
+        const pieceCanvas = document.getElementById('piece-canvas');
+        const pieceIcon = pieceCanvas ? pieceCanvas.querySelector('.piece-icon') : null;
+        
+        const pieceState = {
+            shape: 'shape-circle', 
+            color: '#E74C3C', 
+            icon: '😀' 
+        };
+        
+        function updatePiece(type, value) {
+            if (!pieceCanvas || !pieceIcon) return;
+
+            // 1. Reset all shape-specific inline styles and classes
+            pieceCanvas.style.clipPath = 'none';
+            pieceCanvas.style.borderRadius = '0';
+            pieceCanvas.style.border = 'none';
+            pieceCanvas.style.width = '180px';
+            pieceCanvas.style.height = '180px';
+            pieceCanvas.style.transform = 'none';
+            pieceCanvas.style.backgroundColor = pieceState.color; 
+            pieceCanvas.classList.remove(pieceState.shape); 
+
+            let needsDarkText = false;
+
+            if (type === 'shape') {
+                pieceState.shape = value;
+                pieceCanvas.classList.add(pieceState.shape);
+
+                // Apply shape-specific inline styles
+                switch (value) {
+                    case 'shape-circle':
+                        pieceCanvas.style.borderRadius = '50%';
+                        break;
+                    case 'shape-square':
+                        pieceCanvas.style.borderRadius = '8px';
+                        break;
+                    case 'shape-triangle':
+                        // Triangle requires special border trick
+                        pieceCanvas.style.width = '0';
+                        pieceCanvas.style.height = '0';
+                        pieceCanvas.style.backgroundColor = 'transparent';
+                        pieceCanvas.style.borderStyle = 'solid';
+                        pieceCanvas.style.borderWidth = '0 90px 150px 90px';
+                        pieceCanvas.style.borderColor = `transparent transparent ${pieceState.color} transparent`;
+                        pieceCanvas.style.transform = 'translateY(-20px)';
+                        needsDarkText = true; 
+                        break;
+                }
+
+            } else if (type === 'color') {
+                pieceState.color = value;
+                
+                // Determine if dark text is needed (Yellow or Triangle)
+                needsDarkText = (pieceState.shape === 'shape-triangle' || value === '#F1C40F');
+                
+                // Reapply shape-specific color based on type
+                if (pieceState.shape === 'shape-triangle') {
+                    pieceCanvas.style.borderColor = `transparent transparent ${value} transparent`;
+                    pieceCanvas.style.backgroundColor = 'transparent';
+                } else {
+                    pieceCanvas.style.backgroundColor = value;
+                }
+                
+            } else if (type === 'icon') {
+                pieceState.icon = value;
+                pieceIcon.textContent = value;
+            }
+            
+            // Apply general color/icon visibility logic
+            if (pieceState.color === '#F1C40F' || needsDarkText) { 
+                pieceIcon.classList.add('text-black');
+                pieceIcon.classList.remove('text-white');
+            } else {
+                pieceIcon.classList.add('text-white');
+                pieceIcon.classList.remove('text-black');
+            }
+            
+            // Fix icon position for triangle shape specifically after update
+            if (pieceState.shape === 'shape-triangle') {
+                pieceIcon.style.top = '65%';
+            } else {
+                pieceIcon.style.top = '50%';
+            }
+
+
+            // Simple animation trigger
+            pieceCanvas.classList.remove('bounce');
+            void pieceCanvas.offsetWidth;
+            pieceCanvas.classList.add('bounce');
+        }
+
+
+        // --- Local Storage Functions (for Mosaic Piece Personalization ONLY) ---
+        const STORAGE_PREFIX = 'piece_data_';
+
+        function loadPieceData(number) {
+            const data = localStorage.getItem(STORAGE_PREFIX + number);
+            return data ? JSON.parse(data) : { name: '', word: '' };
+        }
+
+        function savePieceData(number, name, word) {
+            const data = { name, word, timestamp: new Date().toISOString() };
+            localStorage.setItem(STORAGE_PREFIX + number, JSON.stringify(data));
+            
+            // Update the mosaic piece display immediately
+            const pieceElement = document.getElementById(`piece-${number}`);
+            if (pieceElement) {
+                // Find and update the nested spans inside the overlay
+                const nameSpan = pieceElement.querySelector('.piece-info-name');
+                const wordSpan = pieceElement.querySelector('.piece-info-word');
+                if (nameSpan) nameSpan.textContent = name || '이름 없음';
+                if (wordSpan) wordSpan.textContent = word || '긍정의 말';
+            }
+        }
+
+        // --- Phase 2: Mosaic Detail Display Logic ---
+        function showPieceDetail(number, color) {
+            const display = document.getElementById('mosaic-detail-display');
+            const savedData = loadPieceData(number);
+            
+            display.innerHTML = `
+                <div class="flex justify-between items-center mb-4 pb-2 border-b border-gray-300">
+                    <span class="text-xl font-bold" style="color: ${color};">조각 #${number}</span>
+                    <button onclick="document.getElementById('mosaic-detail-display').classList.remove('fade-in'); document.getElementById('mosaic-detail-display').classList.add('opacity-0');" 
+                            class="text-gray-500 hover:text-gray-800 transition">
+                        <span class="text-2xl">&times;</span>
+                    </button>
+                </div>
+
+                <div class="space-y-3 mb-6">
+                    <div>
+                        <label for="piece-name-${number}" class="block text-sm font-medium text-gray-700 mb-1">내 이름:</label>
+                        <input id="piece-name-${number}" type="text" class="detail-input" 
+                               value="${savedData.name}" placeholder="여기에 이름을 입력하세요 (예: 김OO)">
+                    </div>
+                    <div>
+                        <label for="piece-word-${number}" class="block text-sm font-medium text-gray-700 mb-1">듣고 싶은 긍정의 말:</label>
+                        <input id="piece-word-${number}" type="text" class="detail-input" 
+                               value="${savedData.word}" placeholder="예) 넌 충분히 잘하고 있어! (10자 이내)">
+                    </div>
+                </div>
+
+                <button onclick="
+                    const name = document.getElementById('piece-name-${number}').value;
+                    const word = document.getElementById('piece-word-${number}').value;
+                    savePieceData(${number}, name, word);
+                    // Using custom modal instead of alert for better UX
+                    showCustomMessage('조각 #${number}의 정보가 저장되었습니다!\\n이름: ' + name + '\\n긍정의 말: ' + word);
+                    document.getElementById('mosaic-detail-display').classList.remove('fade-in');
+                    document.getElementById('mosaic-detail-display').classList.add('opacity-0');
+                " class="w-full bg-[#84A98C] text-white py-2 rounded-lg font-semibold hover:bg-[#6B8D73] transition duration-300 shadow-md">
+                    내 조각 정보 저장하기
+                </button>
+            `;
+            
+            display.classList.remove('opacity-0');
+            display.classList.add('fade-in');
+        }
+        
+        // --- Custom Message/Alert Function ---
+        function showCustomMessage(message) {
+            const container = document.body;
+            let msgBox = document.getElementById('custom-message-box');
+            if (!msgBox) {
+                msgBox = document.createElement('div');
+                msgBox.id = 'custom-message-box';
+                msgBox.className = 'fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 bg-white p-6 rounded-lg shadow-xl z-[100] text-center max-w-sm border-t-4 border-[#F28C8C] opacity-0 transition-opacity duration-300';
+                msgBox.innerHTML = `
+                    <p id="custom-message-text" class="text-gray-800 font-medium whitespace-pre-wrap mb-4"></p>
+                    <button onclick="document.getElementById('custom-message-box').classList.add('opacity-0'); setTimeout(() => document.getElementById('custom-message-box').remove(), 300);" class="bg-[#F28C8C] text-white py-2 px-4 rounded-lg text-sm hover:bg-[#D47979]">확인</button>
+                `;
+                container.appendChild(msgBox);
+            }
+            document.getElementById('custom-message-text').textContent = message;
+            msgBox.classList.remove('opacity-0');
+            
+            // Automatically remove after 5 seconds if not closed
+            clearTimeout(window.messageTimeout);
+            window.messageTimeout = setTimeout(() => {
+                if(document.getElementById('custom-message-box')) {
+                    document.getElementById('custom-message-box').classList.add('opacity-0');
+                    setTimeout(() => document.getElementById('custom-message-box').remove(), 300);
+                }
+            }, 5000);
+        }
+
+        // --- Submission Logic (Firestore) ---
+        async function submitReflection() {
+            if (!db || !appId || !window.userId) {
+                showCustomMessage('🚨 데이터베이스 연결 또는 사용자 인증이 완료되지 않았습니다. 잠시 후 다시 시도해 주세요.');
+                return;
+            }
+
+            const grade = document.getElementById('input-grade').value;
+            const classNum = document.getElementById('input-class').value;
+            const name = document.getElementById('input-name').value;
+            
+            // Q1 (Self-Understanding)
+            const q1 = document.getElementById('reflection-q1').value;
+            // Q2 (Relationship)
+            const q2 = document.getElementById('reflection-q2').value;
+            // Q3 (Community/Role - was Q4)
+            const q3 = document.getElementById('reflection-q3').value;
+            // Q4 (Future Outcry - was Q3)
+            const q4 = document.getElementById('reflection-q4').value;
+            // Q_Plan (Growth Plan)
+            const q_plan = document.getElementById('reflection-q_plan').value;
+            
+            // Simple validation check 
+            if (!grade || !classNum || !name) {
+                showCustomMessage('🚨 제출하기 전에 학년, 반, 이름을 먼저 입력해 주세요!');
+                return;
+            }
+            if (!q1 || !q2 || !q3 || !q4 || !q_plan) {
+                 showCustomMessage('⚠️ 모든 핵심 질문에 답변을 작성했는지 확인해 주세요!');
+                return;
+            }
+            
+            const submissionData = {
+                userId: window.userId,
+                grade: grade,
+                classNum: classNum,
+                name: name,
+                q1: q1,
+                q2: q2,
+                q3: q3, // New mapping
+                q4: q4, // New mapping
+                q_plan: q_plan,
+                timestamp: firebaseExports.serverTimestamp()
+            };
+            
+            try {
+                // Public Collection Path for shared data: /artifacts/{appId}/public/data/{collectionName}
+                const colRef = firebaseExports.collection(db, `artifacts/${appId}/public/data/student_reflections`);
+                await firebaseExports.addDoc(colRef, submissionData);
+                
+                showCustomMessage(`🎉 ${name} 학생의 성찰 활동지가 성공적으로 저장되었습니다!`);
+                // Clear the form after successful submission
+                document.getElementById('input-grade').value = '';
+                document.getElementById('input-class').value = '';
+                document.getElementById('input-name').value = '';
+                document.getElementById('reflection-q1').value = '';
+                document.getElementById('reflection-q2').value = '';
+                document.getElementById('reflection-q3').value = '';
+                document.getElementById('reflection-q4').value = '';
+                document.getElementById('reflection-q_plan').value = '';
+
+            } catch (error) {
+                console.error("Submission to Firestore failed:", error);
+                showCustomMessage(`❌ 제출 실패: 데이터를 저장하는 중 오류가 발생했습니다. (${error.message})`);
+            }
+        }
+        
+        // --- Teacher Print Logic (Firestore Fetch & Print) ---
+        async function generatePrintReport() {
+            if (!db || !appId) {
+                showCustomMessage('🚨 데이터베이스 연결이 완료되지 않았습니다. 잠시 후 다시 시도해 주세요.');
+                return;
+            }
+            
+            const printContainer = document.getElementById('print-container');
+            printContainer.innerHTML = '';
+            printContainer.classList.remove('hidden');
+            
+            try {
+                showCustomMessage('데이터를 불러오는 중입니다...');
+                const colRef = firebaseExports.collection(db, `artifacts/${appId}/public/data/student_reflections`);
+                const q = firebaseExports.query(colRef);
+                const querySnapshot = await firebaseExports.getDocs(q);
+                
+                const reports = [];
+                querySnapshot.forEach((doc) => {
+                    reports.push(doc.data());
+                });
+
+                if (reports.length === 0) {
+                    showCustomMessage('저장된 학생 보고서가 없습니다.');
+                    printContainer.classList.add('hidden');
+                    return;
+                }
+                
+                reports.sort((a, b) => {
+                    if (a.grade !== b.grade) return a.grade - b.grade;
+                    if (a.classNum !== b.classNum) return a.classNum - b.classNum;
+                    return a.name.localeCompare(b.name, 'ko');
+                });
+                
+                let htmlContent = '<h1 style="text-align:center; margin-bottom: 20px;">나의 조각 찾기 프로젝트 학생 성찰 보고서</h1>';
+
+                reports.forEach((report, index) => {
+                    const submissionTime = report.timestamp ? new Date(report.timestamp.seconds * 1000).toLocaleString('ko-KR') : '시간 정보 없음';
+                    
+                    htmlContent += `
+                        <div class="print-report-card">
+                            <div class="print-header">#${index + 1} ${report.grade}학년 ${report.classNum}반 ${report.name}</div>
+                            <p style="font-size: 0.8rem; color: #555; margin-bottom: 10px;">제출 시간: ${submissionTime}</p>
+                            
+                            <h4 style="font-weight: bold; margin-top: 15px;">[1. 자기 이해] 핵심 질문 1 답변</h4>
+                            <p style="padding-left: 10px; border-left: 3px solid #F28C8C; margin: 5px 0 10px 0; white-space: pre-wrap; font-size: 0.9rem;">${report.q1}</p>
+
+                            <h4 style="font-weight: bold; margin-top: 15px;">[2. 관계] 핵심 질문 2 답변</h4>
+                            <p style="padding-left: 10px; border-left: 3px solid #84A98C; margin: 5px 0 10px 0; white-space: pre-wrap; font-size: 0.9rem;">${report.q2}</p>
+                            
+                            <h4 style="font-weight: bold; margin-top: 15px;">[3. 공동체] 핵심 질문 3 답변</h4>
+                            <p style="padding-left: 10px; border-left: 3px solid #E9C46A; margin: 5px 0 10px 0; white-space: pre-wrap; font-size: 0.9rem;">${report.q3}</p>
+                            
+                            <h4 style="font-weight: bold; margin-top: 15px;">[4. 나의 외침] 핵심 질문 4 답변</h4>
+                            <p style="padding-left: 10px; border-left: 3px solid #F28C8C; margin: 5px 0 10px 0; white-space: pre-wrap; font-size: 0.9rem;">${report.q4}</p>
+                            
+                            <h4 style="font-weight: bold; margin-top: 15px;">[성장 계획] 나의 다짐</h4>
+                            <p style="padding-left: 10px; border-left: 3px solid #84A98C; margin: 5px 0 10px 0; white-space: pre-wrap; font-size: 0.9rem;">${report.q_plan}</p>
+                        </div>
+                    `;
+                });
+                
+                printContainer.innerHTML = htmlContent;
+                
+                // Trigger print dialog
+                window.print();
+                
+                // Hide print container after print (or cancel)
+                setTimeout(() => printContainer.classList.add('hidden'), 500);
+
+            } catch (error) {
+                console.error("Fetching reports failed:", error);
+                showCustomMessage(`❌ 보고서 불러오기 실패: 데이터를 불러오는 중 오류가 발생했습니다. (${error.message})`);
+                printContainer.classList.add('hidden');
+            }
+        }
+
+
+        // --- Chart.js and Mosaic Generation Implementation ---
+        document.addEventListener('DOMContentLoaded', function() {
+            // Initial piece update to ensure correct starting state
+            updatePiece('shape', pieceState.shape);
+            updatePiece('color', pieceState.color);
+            updatePiece('icon', pieceState.icon);
+            
+            const ctx = document.getElementById('communityChart').getContext('2d');
+            
+            new Chart(ctx, {
+                type: 'radar',
+                data: {
+                    labels: ['자아존중감', '친밀감', '소속감', '공감 능력', '표현력'],
+                    datasets: [{
+                        label: '활동 전',
+                        data: [3.2, 3.0, 2.8, 3.5, 3.0],
+                        fill: true,
+                        backgroundColor: 'rgba(156, 163, 175, 0.2)',
+                        borderColor: 'rgb(156, 163, 175)',
+                        pointBackgroundColor: 'rgb(156, 163, 175)',
+                        pointBorderColor: '#fff',
+                        pointHoverBackgroundColor: '#fff',
+                        pointHoverBorderColor: 'rgb(156, 163, 175)'
+                    }, {
+                        label: '활동 후 (긍정 댓글 활동)',
+                        data: [4.8, 4.5, 4.7, 4.9, 4.6],
+                        fill: true,
+                        backgroundColor: 'rgba(132, 169, 140, 0.2)', // Sage Green
+                        borderColor: '#84A98C',
+                        pointBackgroundColor: '#84A98C',
+                        pointBorderColor: '#fff',
+                        pointHoverBackgroundColor: '#fff',
+                        pointHoverBorderColor: '#84A98C'
+                    }]
+                },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    elements: {
+                        line: { borderWidth: 3 }
+                    },
+                    scales: {
+                        r: {
+                            angleLines: { display: true },
+                            suggestedMin: 0,
+                            suggestedMax: 5,
+                            ticks: { backdropColor: 'transparent' }
+                        }
+                    },
+                    plugins: {
+                        legend: { position: 'top' },
+                        tooltip: {
+                            callbacks: {
+                                label: function(context) {
+                                    return context.dataset.label + ': ' + context.raw + '점';
+                                }
+                            }
+                        }
+                    }
+                }
+            });
+
+            // --- Phase 2: Mosaic Grid Generation ---
+            const mosaicContainer = document.getElementById('mosaic-grid');
+            // Rainbow + Black for the mosaic tiles
+            const colors = ['#E74C3C', '#E67E22', '#F1C40F', '#27AE60', '#3498DB', '#5D5C8F', '#9B59B6', '#333333'];
+            
+            // Create 20 grid items (simulating a class size of 20)
+            for (let i = 0; i < TOTAL_MOSAIC_PIECES; i++) {
+                const pieceIndex = i + 1;
+                const randomColor = colors[i % colors.length];
+                const savedData = loadPieceData(pieceIndex);
+
+                const div = document.createElement('div');
+                div.id = `piece-${pieceIndex}`; // Assign ID for later update
+                div.className = 'mosaic-piece w-full h-12 sm:h-16 rounded-lg cursor-pointer flex flex-col items-center justify-center text-gray-800 text-xs font-bold shadow-md relative overflow-hidden';
+                div.style.backgroundColor = randomColor;
+                div.style.opacity = 0.85;
+                
+                // Content for mouse hover
+                const nameDisplay = savedData.name || '이름 없음';
+                const wordDisplay = savedData.word || '긍정의 말';
+
+                // Inner HTML structure
+                div.innerHTML = `
+                    <span class="absolute top-1 left-2 text-xs font-mono text-white opacity-80">${pieceIndex}</span>
+                    <span class="text-2xl" style="opacity: 0.9;">🧩</span>
+                    <div class="absolute inset-0 bg-black/50 flex flex-col items-center justify-center p-1 text-white opacity-0 hover:opacity-100 transition duration-300">
+                        <span class="text-sm font-semibold piece-info-name">${nameDisplay}</span>
+                        <span class="text-xs italic piece-info-word">${wordDisplay}</span>
+                    </div>
+                `;
+                
+                // Add click handler
+                div.onclick = (e) => showPieceDetail(pieceIndex, randomColor);
+
+                mosaicContainer.appendChild(div);
+            }
+        });
+
+    </script>
+</body>
+</html>
